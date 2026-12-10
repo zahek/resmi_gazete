@@ -28,14 +28,28 @@ if($first<'20260101')$first='20260101';
 $jsonPath=$feedDir.'/'.TF_GAZETTE_FEED_JSON;$sigPath=$feedDir.'/'.TF_GAZETTE_FEED_SIG;
 $previous=[];
 if(is_file($jsonPath)&&is_file($sigPath)){
-    try{$previous=tf_gazette_feed_open((string)file_get_contents($jsonPath),(string)file_get_contents($sigPath),$public,$now)['responses'];}
-    catch(Throwable $e){echo 'Önceki paket bu anahtarla açılamadı (başka imzalayıcı olabilir), baştan okunacak: '.$e->getMessage()."\n";}
+    // The previous feed may come from this job or from the owner's PC. Its pages must survive a failed re-read here.
+    $keys=[$public];$ownerKey=@file_get_contents(__DIR__.'/gazette_feed_public.pem');
+    if(is_string($ownerKey)&&$ownerKey!=='')$keys[]=$ownerKey;
+    $why='';
+    foreach($keys as $key){
+        try{$previous=tf_gazette_feed_open((string)file_get_contents($jsonPath),(string)file_get_contents($sigPath),$key,$now)['responses'];$why='';break;}
+        catch(Throwable $e){$why=$e->getMessage();}
+    }
+    if($why!=='')echo 'Önceki paket açılamadı, baştan okunacak: '.$why."\n";
 }
 $previous=array_map(static fn($r)=>['code'=>$r['code'],'body'=>$r['body']],$previous);
 
 $fetch=static function(array $jobs): array {
     $responses=[];
     foreach(array_chunk($jobs,5) as $chunk){$responses+=tf_rg_fetch($chunk,microtime(true)+30);usleep(200000);}
+    // Parallel requests from the runner sometimes time out one page; ask for each of those once more on its own.
+    foreach($jobs as $job){
+        $key=$job['day'].':'.$job['edition'];$code=(int)($responses[$key]['code']??0);
+        if(($code===200||$code===404)&&empty($responses[$key]['error']))continue;
+        usleep(500000);$again=tf_rg_fetch([$job],microtime(true)+30);
+        if(isset($again[$key]))$responses[$key]=$again[$key];
+    }
     return $responses;
 };
 echo "Resmî Gazete okunuyor: $first - $last\n";
